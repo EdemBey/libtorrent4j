@@ -1,3 +1,17 @@
+diff --git a/include/libtorrent/aux_/peer_connection.hpp b/include/libtorrent/aux_/peer_connection.hpp
+index 80c008a..7a99ebb 100644
+--- a/include/libtorrent/aux_/peer_connection.hpp
++++ b/include/libtorrent/aux_/peer_connection.hpp
+@@ -650,6 +650,9 @@ namespace libtorrent::aux {
+ 
+ 		int outstanding_bytes() const { return m_outstanding_bytes; }
+ 
++		// part of this block has arrived already
++		bool is_receiving(piece_block const& b) const { return m_receiving_block == b; }
++
+ 		int send_buffer_size() const
+ 		{ return m_send_buffer.size(); }
+ 
 diff --git a/include/libtorrent/aux_/piece_picker.hpp b/include/libtorrent/aux_/piece_picker.hpp
 index cc7f291..13b08f6 100644
 --- a/include/libtorrent/aux_/piece_picker.hpp
@@ -59,7 +73,7 @@ index 4f8b1d5..a93d328 100644
  		// piece index (``index``). libtorrent will attempt to download this
  		// entire piece before the deadline expires. This is not necessarily
 diff --git a/src/piece_picker.cpp b/src/piece_picker.cpp
-index f0da80b..d17f3a1 100644
+index f0da80b..400a2bb 100644
 --- a/src/piece_picker.cpp
 +++ b/src/piece_picker.cpp
 @@ -1904,6 +1904,10 @@ namespace {
@@ -73,7 +87,7 @@ index f0da80b..d17f3a1 100644
  		int lhs_availability = m_piece_map[lhs->index].peer_count;
  		int rhs_availability = m_piece_map[rhs->index].peer_count;
  		if (lhs_availability != rhs_availability)
-@@ -1916,6 +1920,33 @@ namespace {
+@@ -1916,6 +1920,36 @@ namespace {
  		return lhs_blocks > rhs_blocks;
  	}
  
@@ -93,8 +107,11 @@ index f0da80b..d17f3a1 100644
 +			info = blocks_for_piece(*i).data();
 +		}
 +
-+		int const end = std::min(last, blocks_in_piece(m_start_piece)
-+			- pad_bytes_in_piece(m_start_piece) / block_size());
++		// the pad blocks of a begun piece are finished already, except those of
++		// a short last piece: they have to be asked for, as in add_blocks_downloading()
++		int const pad_blocks = info != nullptr ? 0
++			: pad_bytes_in_piece(m_start_piece) / block_size();
++		int const end = std::min(last, blocks_in_piece(m_start_piece) - pad_blocks);
 +		for (int j = first; j < end && num_blocks > 0; ++j)
 +		{
 +			if (info != nullptr && info[j].state != block_info::state_none) continue;
@@ -107,7 +124,7 @@ index f0da80b..d17f3a1 100644
  	// pieces describes which pieces the peer we're requesting from has.
  	// interesting_blocks is an out parameter, and will be filled with (up to)
  	// num_blocks of interesting blocks that the peer has.
-@@ -1995,6 +2026,19 @@ namespace {
+@@ -1995,6 +2029,19 @@ namespace {
  		std::vector<piece_block> backup_blocks;
  		std::vector<piece_index_t> ignored_pieces;
  
@@ -127,7 +144,7 @@ index f0da80b..d17f3a1 100644
  		// When prefer_contiguous_blocks is set (usually set when downloading from
  		// fast peers) the partial pieces will not be prioritized, but actually
  		// ignored as long as possible. All blocks found in downloading
-@@ -2021,6 +2065,7 @@ namespace {
+@@ -2021,6 +2068,7 @@ namespace {
  				pc.inc_stats_counter(counters::piece_picker_partial_loops);
  
  				if (!is_piece_free(dp.index, pieces)) continue;
@@ -135,7 +152,7 @@ index f0da80b..d17f3a1 100644
  
  				TORRENT_ASSERT(m_piece_map[dp.index].download_queue()
  					== piece_pos::piece_downloading);
-@@ -2317,6 +2362,12 @@ get_out:
+@@ -2317,6 +2365,12 @@ get_out:
  		num_blocks = append_blocks(interesting_blocks, backup_blocks, num_blocks);
  		if (num_blocks <= 0) return ret;
  
@@ -149,7 +166,7 @@ index f0da80b..d17f3a1 100644
  
  		// don't double-pick anything if the peer is on parole
 diff --git a/src/torrent.cpp b/src/torrent.cpp
-index e8ba4f5..4959121 100644
+index e8ba4f5..0affc60 100644
 --- a/src/torrent.cpp
 +++ b/src/torrent.cpp
 @@ -5248,11 +5248,68 @@ namespace {
@@ -181,7 +198,7 @@ index e8ba4f5..4959121 100644
 +			{
 +				for (auto const& k : queue)
 +				{
-+					if (k.not_wanted || k.timed_out) continue;
++					if (k.not_wanted || k.timed_out || p->is_receiving(k.block)) continue;
 +					if (m_picker->piece_priority(k.block.piece_index) != dont_download
 +						&& (k.block.piece_index != piece || k.block.block_index >= block))
 +						continue;

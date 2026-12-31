@@ -120,7 +120,7 @@ index 354fc64..b0c2e5a 100644
  		// a predictive piece is a piece that we might
  		// not have yet, but still announced to peers, anticipating that
 diff --git a/include/libtorrent/aux_/utp_stream.hpp b/include/libtorrent/aux_/utp_stream.hpp
-index e498890..c406f39 100644
+index e498890..ea5a3cc 100644
 --- a/include/libtorrent/aux_/utp_stream.hpp
 +++ b/include/libtorrent/aux_/utp_stream.hpp
 @@ -684,6 +684,7 @@ struct utp_socket_impl
@@ -131,12 +131,15 @@ index e498890..c406f39 100644
  
  	bool null_buffers() const { return m_null_buffers; }
  
-@@ -873,6 +874,9 @@ private:
+@@ -873,6 +874,12 @@ private:
  	// max number of bytes to allocate for receive buffer
  	std::int32_t m_receive_buffer_capacity = 1024 * 1024;
  
 +	// the receive window we advertised last
 +	std::int32_t m_sent_wnd = 1024 * 1024;
++
++	// how many more times tick() repeats the ACK that reopened the window
++	std::int8_t m_window_updates = 0;
 +
  	// this holds the 3 last delay measurements,
  	// these are the actual corrected delay measurements.
@@ -520,10 +523,10 @@ index b5d6d22..d19ebd2 100644
  
  	void torrent_handle::set_sequential_range(piece_index_t const first_piece, piece_index_t const last_piece) const
 diff --git a/src/utp_stream.cpp b/src/utp_stream.cpp
-index ab933a5..10f7fa4 100644
+index ab933a5..9688d37 100644
 --- a/src/utp_stream.cpp
 +++ b/src/utp_stream.cpp
-@@ -585,6 +585,19 @@ void utp_socket_impl::issue_read()
+@@ -585,6 +585,23 @@ void utp_socket_impl::issue_read()
  	error_code read_error;
  	m_read += int(read_some(false, read_error));
  	maybe_trigger_receive_callback(read_error);
@@ -533,7 +536,11 @@ index ab933a5..10f7fa4 100644
 +	if (state() == state_t::connected
 +		&& m_sent_wnd < m_receive_buffer_capacity / 4
 +		&& receive_window() >= m_receive_buffer_capacity / 2)
++	{
++		// nobody confirms this ACK: tick() repeats it until data arrives
++		m_window_updates = 5;
 +		send_pkt(pkt_ack);
++	}
 +}
 +
 +std::int32_t utp_socket_impl::receive_window() const
@@ -543,7 +550,7 @@ index ab933a5..10f7fa4 100644
  }
  
  std::size_t utp_socket_impl::read_some(bool const clear_buffers, error_code& ec)
-@@ -1744,9 +1757,8 @@ bool utp_socket_impl::send_pkt(int const flags)
+@@ -1744,9 +1761,8 @@ bool utp_socket_impl::send_pkt(int const flags)
  	}
  
  	h->timestamp_difference_microseconds = m_reply_micro;
@@ -555,7 +562,7 @@ index ab933a5..10f7fa4 100644
  	h->ack_nr = m_ack_nr;
  
  	// if this is a FIN packet, override the type
-@@ -2006,6 +2018,12 @@ bool utp_socket_impl::resend_packet(packet* p, bool fast_resend)
+@@ -2006,6 +2022,12 @@ bool utp_socket_impl::resend_packet(packet* p, bool fast_resend)
  	}
  
  	h->ack_nr = m_ack_nr;
@@ -568,3 +575,25 @@ index ab933a5..10f7fa4 100644
  
  	error_code ec;
  	m_sm.send_packet(m_sock, udp::endpoint(m_remote_address, m_port)
+@@ -2308,6 +2330,7 @@ bool utp_socket_impl::consume_incoming_data(
+ 	INVARIANT_CHECK;
+ 
+ 	if (ph->get_type() != ST_DATA) return false;
++	m_window_updates = 0;
+ 
+ 	if (m_in_eof && m_ack_nr == m_in_eof_seq_nr)
+ 	{
+@@ -3359,6 +3382,13 @@ void utp_socket_impl::tick(time_point const now)
+ 	// error. No need to do anything else with this socket
+ 	if (state() == state_t::error_wait || state() == state_t::deleting) return;
+ 
++	if (m_window_updates > 0 && state() == state_t::connected)
++	{
++		--m_window_updates;
++		send_pkt(pkt_ack);
++		if (state() == state_t::error_wait || state() == state_t::deleting) return;
++	}
++
+ 	if (now > m_timeout)
+ 	{
+ 		// TIMEOUT!

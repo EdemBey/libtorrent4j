@@ -261,10 +261,56 @@ index 9533c11..9c4ca58 100644
  
  		m_statistics.second_tick(tick_interval_ms);
 diff --git a/src/piece_picker.cpp b/src/piece_picker.cpp
-index f0da80b..400a2bb 100644
+index f0da80b..4916497 100644
 --- a/src/piece_picker.cpp
 +++ b/src/piece_picker.cpp
-@@ -1904,6 +1904,10 @@ namespace {
+@@ -1781,12 +1781,14 @@ namespace libtorrent::aux {
+ 		int const prev_priority = p.priority(this);
+ 		TORRENT_ASSERT(m_dirty || prev_priority < int(m_priority_boundaries.size()));
+ 
++		// a piece may have passed the hash check and not be flushed yet: account_have() has counted it already
++		bool const had = have_piece(index);
+ 		bool ret = false;
+ 		if (new_piece_priority == dont_download
+ 			&& p.piece_priority != piece_pos::filter_priority)
+ 		{
+ 			// the piece just got filtered
+-			if (p.have())
++			if (had)
+ 			{
+ 				m_have_filtered_pad_bytes += pad_bytes_in_piece(index);
+ 				++m_num_have_filtered;
+@@ -1795,7 +1797,9 @@ namespace libtorrent::aux {
+ 			{
+ 				m_filtered_pad_bytes += pad_bytes_in_piece(index);
+ 				++m_num_filtered;
+-
++			}
++			if (!p.have())
++			{
+ 				// update m_cursor
+ 				if (m_cursor == prev(m_reverse_cursor) && m_cursor == index)
+ 				{
+@@ -1825,7 +1829,7 @@ namespace libtorrent::aux {
+ 			&& p.piece_priority == piece_pos::filter_priority)
+ 		{
+ 			// the piece just got unfiltered
+-			if (p.have())
++			if (had)
+ 			{
+ 				TORRENT_ASSERT(m_have_filtered_pad_bytes >= pad_bytes_in_piece(index));
+ 				m_have_filtered_pad_bytes -= pad_bytes_in_piece(index);
+@@ -1838,6 +1842,9 @@ namespace libtorrent::aux {
+ 				m_filtered_pad_bytes -= pad_bytes_in_piece(index);
+ 				TORRENT_ASSERT(m_num_filtered > 0);
+ 				--m_num_filtered;
++			}
++			if (!p.have())
++			{
+ 				// update cursors
+ 				if (m_reverse_cursor == m_cursor)
+ 				{
+@@ -1904,6 +1911,10 @@ namespace {
  	bool piece_picker::partial_compare_rarest_first(downloading_piece const* lhs
  		, downloading_piece const* rhs) const
  	{
@@ -275,7 +321,7 @@ index f0da80b..400a2bb 100644
  		int lhs_availability = m_piece_map[lhs->index].peer_count;
  		int rhs_availability = m_piece_map[rhs->index].peer_count;
  		if (lhs_availability != rhs_availability)
-@@ -1916,6 +1920,36 @@ namespace {
+@@ -1916,6 +1927,36 @@ namespace {
  		return lhs_blocks > rhs_blocks;
  	}
  
@@ -312,7 +358,7 @@ index f0da80b..400a2bb 100644
  	// pieces describes which pieces the peer we're requesting from has.
  	// interesting_blocks is an out parameter, and will be filled with (up to)
  	// num_blocks of interesting blocks that the peer has.
-@@ -1995,6 +2029,19 @@ namespace {
+@@ -1995,6 +2036,19 @@ namespace {
  		std::vector<piece_block> backup_blocks;
  		std::vector<piece_index_t> ignored_pieces;
  
@@ -332,7 +378,7 @@ index f0da80b..400a2bb 100644
  		// When prefer_contiguous_blocks is set (usually set when downloading from
  		// fast peers) the partial pieces will not be prioritized, but actually
  		// ignored as long as possible. All blocks found in downloading
-@@ -2021,6 +2068,7 @@ namespace {
+@@ -2021,6 +2075,7 @@ namespace {
  				pc.inc_stats_counter(counters::piece_picker_partial_loops);
  
  				if (!is_piece_free(dp.index, pieces)) continue;
@@ -340,7 +386,7 @@ index f0da80b..400a2bb 100644
  
  				TORRENT_ASSERT(m_piece_map[dp.index].download_queue()
  					== piece_pos::piece_downloading);
-@@ -2317,6 +2365,12 @@ get_out:
+@@ -2317,6 +2372,12 @@ get_out:
  		num_blocks = append_blocks(interesting_blocks, backup_blocks, num_blocks);
  		if (num_blocks <= 0) return ret;
  

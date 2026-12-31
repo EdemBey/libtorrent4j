@@ -1,0 +1,285 @@
+diff --git a/include/libtorrent/aux_/peer_connection.hpp b/include/libtorrent/aux_/peer_connection.hpp
+index 80c008a..2339be3 100644
+--- a/include/libtorrent/aux_/peer_connection.hpp
++++ b/include/libtorrent/aux_/peer_connection.hpp
+@@ -409,6 +409,10 @@ namespace libtorrent::aux {
+ 		bool has_piece(piece_index_t i) const;
+ 
+ 		std::vector<pending_block> const& download_queue() const;
++
++		// the blocks requested from the peer, without those we have cancelled:
++		// they stay in the queue until the peer confirms it
++		int num_expected_blocks() const;
+ 		std::vector<pending_block> const& request_queue() const;
+ 		std::vector<peer_request> const& upload_queue() const;
+ 
+diff --git a/include/libtorrent/aux_/piece_picker.hpp b/include/libtorrent/aux_/piece_picker.hpp
+index cc7f291..13b08f6 100644
+--- a/include/libtorrent/aux_/piece_picker.hpp
++++ b/include/libtorrent/aux_/piece_picker.hpp
+@@ -254,6 +254,11 @@ namespace libtorrent::aux {
+ 		// the lowest piece index we do not have
+ 		piece_index_t cursor() const { return m_cursor; }
+ 
++		// this piece is picked first, whatever the priorities, from this block
++		// on. The blocks before it are picked last
++		void set_start_block(piece_index_t const piece, int const block)
++		{ m_start_piece = piece; m_start_block = block; }
++
+ 		// one past the last piece we do not have.
+ 		piece_index_t reverse_cursor() const { return m_reverse_cursor; }
+ 
+@@ -884,6 +889,13 @@ namespace libtorrent::aux {
+ 		// m_cursor is the first piece we don't have
+ 		piece_index_t m_cursor{0};
+ 
++		// see set_start_block(). -1 means there is none
++		piece_index_t m_start_piece{-1};
++		int m_start_block = 0;
++
++		int add_start_blocks(int first, int last
++			, std::vector<piece_block>& interesting_blocks, int num_blocks) const;
++
+ 		// we have all pieces in the range [m_reverse_cursor, end_range)
+ 		// m_reverse_cursor is the first piece where we also have
+ 		// all the subsequent pieces
+diff --git a/include/libtorrent/aux_/torrent.hpp b/include/libtorrent/aux_/torrent.hpp
+index 354fc64..63a741e 100644
+--- a/include/libtorrent/aux_/torrent.hpp
++++ b/include/libtorrent/aux_/torrent.hpp
+@@ -617,6 +617,7 @@ namespace libtorrent::aux {
+ #ifndef TORRENT_DISABLE_STREAMING
+ 		void cancel_non_critical();
+ 		void set_piece_deadline(piece_index_t piece, int t, deadline_flags_t flags);
++		void set_start_block(piece_index_t piece, int block);
+ 		void reset_piece_deadline(piece_index_t piece);
+ 		void clear_time_critical();
+ #endif // TORRENT_DISABLE_STREAMING
+diff --git a/include/libtorrent/torrent_handle.hpp b/include/libtorrent/torrent_handle.hpp
+index 4f8b1d5..a93d328 100644
+--- a/include/libtorrent/torrent_handle.hpp
++++ b/include/libtorrent/torrent_handle.hpp
+@@ -388,6 +388,13 @@ namespace aux {
+ 		// it's downloaded.
+ 		static inline constexpr deadline_flags_t alert_when_available = 0_bit;
+ 
++		// DDD Player: not a deadline. The first thing to download is ``index``
++		// from the block ``deadline`` on, the blocks before it come last. If
++		// ``deadline`` is negative, the block is ``-1 - deadline``, and the
++		// requests for pieces with priority 0 and for the blocks before it are
++		// cancelled and replaced at once.
++		static inline constexpr deadline_flags_t start_block = 7_bit;
++
+ 		// This function sets or resets the deadline associated with a specific
+ 		// piece index (``index``). libtorrent will attempt to download this
+ 		// entire piece before the deadline expires. This is not necessarily
+diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
+index 9533c11..6fc1187 100644
+--- a/src/peer_connection.cpp
++++ b/src/peer_connection.cpp
+@@ -3998,6 +3998,12 @@ namespace {
+ 		write_suggest(piece);
+ 	}
+ 
++	int peer_connection::num_expected_blocks() const
++	{
++		return int(std::count_if(m_download_queue.begin(), m_download_queue.end()
++			, [](pending_block const& b) { return !b.not_wanted; }));
++	}
++
+ 	void peer_connection::send_block_requests()
+ 	{
+ 		if (m_deferred_send_block_requests) return;
+@@ -4037,13 +4043,14 @@ namespace {
+ 			|| t->state() == torrent_status::downloading_metadata)
+ 			return;
+ 
+-		if (int(m_download_queue.size()) >= m_desired_queue_size
++		int const cancelled = int(m_download_queue.size()) - num_expected_blocks();
++		if (int(m_download_queue.size()) - cancelled >= m_desired_queue_size
+ 			|| t->upload_mode()) return;
+ 
+ 		bool const empty_download_queue = m_download_queue.empty();
+ 
+ 		while (!m_request_queue.empty()
+-			&& (int(m_download_queue.size()) < m_desired_queue_size
++			&& (int(m_download_queue.size()) - cancelled < m_desired_queue_size
+ 				|| m_queued_time_critical > 0))
+ 		{
+ 			pending_block block = m_request_queue.front();
+diff --git a/src/piece_picker.cpp b/src/piece_picker.cpp
+index f0da80b..d17f3a1 100644
+--- a/src/piece_picker.cpp
++++ b/src/piece_picker.cpp
+@@ -1904,6 +1904,10 @@ namespace {
+ 	bool piece_picker::partial_compare_rarest_first(downloading_piece const* lhs
+ 		, downloading_piece const* rhs) const
+ 	{
++		// the pieces already begun must not hold up the ones that are more urgent
++		if (piece_priority(lhs->index) != piece_priority(rhs->index))
++			return piece_priority(lhs->index) > piece_priority(rhs->index);
++
+ 		int lhs_availability = m_piece_map[lhs->index].peer_count;
+ 		int rhs_availability = m_piece_map[rhs->index].peer_count;
+ 		if (lhs_availability != rhs_availability)
+@@ -1916,6 +1920,33 @@ namespace {
+ 		return lhs_blocks > rhs_blocks;
+ 	}
+ 
++	int piece_picker::add_start_blocks(int const first, int const last
++		, std::vector<piece_block>& interesting_blocks, int num_blocks) const
++	{
++		auto const state = m_piece_map[m_start_piece].download_queue();
++		if (state != piece_pos::piece_open && state != piece_pos::piece_downloading)
++			return num_blocks;
++
++		block_info const* info = nullptr;
++		if (state == piece_pos::piece_downloading)
++		{
++			auto const i = find_dl_piece(piece_pos::piece_downloading, m_start_piece);
++			TORRENT_ASSERT(i != m_downloads[state].end());
++			if (i->locked) return num_blocks;
++			info = blocks_for_piece(*i).data();
++		}
++
++		int const end = std::min(last, blocks_in_piece(m_start_piece)
++			- pad_bytes_in_piece(m_start_piece) / block_size());
++		for (int j = first; j < end && num_blocks > 0; ++j)
++		{
++			if (info != nullptr && info[j].state != block_info::state_none) continue;
++			interesting_blocks.emplace_back(m_start_piece, j);
++			--num_blocks;
++		}
++		return num_blocks;
++	}
++
+ 	// pieces describes which pieces the peer we're requesting from has.
+ 	// interesting_blocks is an out parameter, and will be filled with (up to)
+ 	// num_blocks of interesting blocks that the peer has.
+@@ -1995,6 +2026,19 @@ namespace {
+ 		std::vector<piece_block> backup_blocks;
+ 		std::vector<piece_index_t> ignored_pieces;
+ 
++		// a peer on parole has to pick whole pieces of its own
++		bool const has_start = m_start_piece >= piece_index_t(0)
++			&& m_start_piece < m_piece_map.end_index()
++			&& !(options & on_parole)
++			&& is_piece_free(m_start_piece, pieces);
++		if (has_start)
++		{
++			num_blocks = add_start_blocks(m_start_block, blocks_in_piece(m_start_piece)
++				, interesting_blocks, num_blocks);
++			if (num_blocks <= 0) return ret;
++			ignored_pieces.push_back(m_start_piece);
++		}
++
+ 		// When prefer_contiguous_blocks is set (usually set when downloading from
+ 		// fast peers) the partial pieces will not be prioritized, but actually
+ 		// ignored as long as possible. All blocks found in downloading
+@@ -2021,6 +2065,7 @@ namespace {
+ 				pc.inc_stats_counter(counters::piece_picker_partial_loops);
+ 
+ 				if (!is_piece_free(dp.index, pieces)) continue;
++				if (has_start && dp.index == m_start_piece) continue;
+ 
+ 				TORRENT_ASSERT(m_piece_map[dp.index].download_queue()
+ 					== piece_pos::piece_downloading);
+@@ -2317,6 +2362,12 @@ get_out:
+ 		num_blocks = append_blocks(interesting_blocks, backup_blocks, num_blocks);
+ 		if (num_blocks <= 0) return ret;
+ 
++		if (has_start)
++		{
++			num_blocks = add_start_blocks(0, m_start_block, interesting_blocks, num_blocks);
++			if (num_blocks <= 0) return ret;
++		}
++
+ 		// ===== THIS IS FOR END-GAME MODE =====
+ 
+ 		// don't double-pick anything if the peer is on parole
+diff --git a/src/request_blocks.cpp b/src/request_blocks.cpp
+index 4a4e2c3..5702b9a 100644
+--- a/src/request_blocks.cpp
++++ b/src/request_blocks.cpp
+@@ -66,7 +66,7 @@ namespace libtorrent::aux {
+ 		int const desired_queue_size = c.desired_queue_size();
+ 
+ 		int num_requests = desired_queue_size
+-			- int(c.download_queue().size())
++			- c.num_expected_blocks()
+ 			- int(c.request_queue().size());
+ 
+ #ifndef TORRENT_DISABLE_LOGGING
+diff --git a/src/torrent.cpp b/src/torrent.cpp
+index e8ba4f5..4959121 100644
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -5248,11 +5248,68 @@ namespace {
+ 		}
+ 	}
+ 
++	void torrent::set_start_block(piece_index_t const piece, int block)
++	{
++		if (m_abort || !valid_metadata() || is_seed()
++			|| piece < piece_index_t(0) || piece >= m_torrent_file->end_piece())
++			return;
++
++		bool const is_jump = block < 0;
++		if (is_jump) block = -1 - block;
++
++		need_picker();
++		if (block >= m_picker->blocks_in_piece(piece)) return;
++		m_picker->set_start_block(piece, block);
++		if (!is_jump || upload_mode()) return;
++
++		// the peers may disconnect meanwhile
++		std::vector<std::shared_ptr<peer_connection>> peers;
++		for (auto* p : m_connections)
++			peers.push_back(p->self());
++
++		for (auto const& p : peers)
++		{
++			auto const cancel = [&](std::vector<pending_block> const queue)
++			{
++				for (auto const& k : queue)
++				{
++					if (k.not_wanted || k.timed_out) continue;
++					if (m_picker->piece_priority(k.block.piece_index) != dont_download
++						&& (k.block.piece_index != piece || k.block.block_index >= block))
++						continue;
++					p->cancel_request(k.block, true);
++				}
++			};
++			cancel(p->download_queue());
++			cancel(p->request_queue());
++		}
++
++		// the first blocks are to be asked from the fastest peers
++		std::stable_sort(peers.begin(), peers.end()
++			, [](std::shared_ptr<peer_connection> const& lhs, std::shared_ptr<peer_connection> const& rhs)
++			{ return lhs->statistics().download_payload_rate() > rhs->statistics().download_payload_rate(); });
++		for (auto const& p : peers)
++		{
++			if (p->is_disconnecting() || p->in_handshake() || !p->is_interesting()
++				|| (p->has_peer_choked() && p->allowed_fast().empty()))
++				continue;
++			if (request_a_block(*this, *p))
++				inc_stats_counter(counters::interesting_piece_picks);
++			p->send_block_requests();
++		}
++	}
++
+ 	void torrent::set_piece_deadline(piece_index_t const piece, int const t
+ 		, deadline_flags_t const flags)
+ 	{
+ 		INVARIANT_CHECK;
+ 
++		if (flags & torrent_handle::start_block)
++		{
++			set_start_block(piece, t);
++			return;
++		}
++
+ 		TORRENT_ASSERT_PRECOND(piece >= piece_index_t(0));
+ 		TORRENT_ASSERT_PRECOND(valid_metadata());
+ 		TORRENT_ASSERT_PRECOND(valid_metadata() && piece < m_torrent_file->end_piece());

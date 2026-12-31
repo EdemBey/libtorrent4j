@@ -1,9 +1,11 @@
 name: Android
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - master
+      - dddplayer-seek
   pull_request:
     branches:
       - master
@@ -23,6 +25,8 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: recursive
+      - name: patch libtorrent
+        run: git -C swig/deps/libtorrent apply --verbose "${GITHUB_WORKSPACE}/patches/libtorrent-seek.patch"
       - name: setup boost
         run: |
           wget -nv -O boost.tar.gz https://archives.boost.io/release/${BOOST_DOT_VERSION}/source/boost_${BOOST_VERSION}.tar.gz
@@ -76,10 +80,16 @@ jobs:
         run: |
           export ANDROID_TOOLCHAIN="${PWD}/android-ndk/toolchains/llvm/prebuilt/linux-x86_64"
           ${ANDROID_TOOLCHAIN}/bin/llvm-readelf -d swig/bin/release/android/armeabi-v7a/libtorrent4j.so
+      - name: jar
+        run: |
+          mkdir -p jar/lib/armeabi-v7a
+          cp swig/bin/release/android/armeabi-v7a/libtorrent4j.so jar/lib/armeabi-v7a/
+          (cd jar && zip -qr ../swig/bin/release/android/libtorrent4j-android-arm-2.1.0-38-dddplayer.jar lib)
       - uses: actions/upload-artifact@v4
         with:
           name: libtorrent4j-android-arm-b2
           path: |
+            swig/bin/release/android/libtorrent4j-android-arm-2.1.0-38-dddplayer.jar
             swig/bin/release/android/armeabi-v7a/libtorrent4j.so
             swig/bin/release/android/armeabi-v7a/libtorrent4j.so.debug
           retention-days: 5
@@ -90,6 +100,8 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: recursive
+      - name: patch libtorrent
+        run: git -C swig/deps/libtorrent apply --verbose "${GITHUB_WORKSPACE}/patches/libtorrent-seek.patch"
       - name: setup boost
         run: |
           wget -nv -O boost.tar.gz https://archives.boost.io/release/${BOOST_DOT_VERSION}/source/boost_${BOOST_VERSION}.tar.gz
@@ -143,10 +155,16 @@ jobs:
         run: |
           export ANDROID_TOOLCHAIN="${PWD}/android-ndk/toolchains/llvm/prebuilt/linux-x86_64"
           ${ANDROID_TOOLCHAIN}/bin/llvm-readelf -d swig/bin/release/android/arm64-v8a/libtorrent4j.so
+      - name: jar
+        run: |
+          mkdir -p jar/lib/arm64-v8a
+          cp swig/bin/release/android/arm64-v8a/libtorrent4j.so jar/lib/arm64-v8a/
+          (cd jar && zip -qr ../swig/bin/release/android/libtorrent4j-android-arm64-2.1.0-38-dddplayer.jar lib)
       - uses: actions/upload-artifact@v4
         with:
           name: libtorrent4j-android-arm64-b2
           path: |
+            swig/bin/release/android/libtorrent4j-android-arm64-2.1.0-38-dddplayer.jar
             swig/bin/release/android/arm64-v8a/libtorrent4j.so
             swig/bin/release/android/arm64-v8a/libtorrent4j.so.debug
           retention-days: 5
@@ -157,6 +175,8 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: recursive
+      - name: patch libtorrent
+        run: git -C swig/deps/libtorrent apply --verbose "${GITHUB_WORKSPACE}/patches/libtorrent-seek.patch"
       - name: setup boost
         run: |
           wget -nv -O boost.tar.gz https://archives.boost.io/release/${BOOST_DOT_VERSION}/source/boost_${BOOST_VERSION}.tar.gz
@@ -210,10 +230,16 @@ jobs:
         run: |
           export ANDROID_TOOLCHAIN="${PWD}/android-ndk/toolchains/llvm/prebuilt/linux-x86_64"
           ${ANDROID_TOOLCHAIN}/bin/llvm-readelf -d swig/bin/release/android/x86/libtorrent4j.so
+      - name: jar
+        run: |
+          mkdir -p jar/lib/x86
+          cp swig/bin/release/android/x86/libtorrent4j.so jar/lib/x86/
+          (cd jar && zip -qr ../swig/bin/release/android/libtorrent4j-android-x86-2.1.0-38-dddplayer.jar lib)
       - uses: actions/upload-artifact@v4
         with:
           name: libtorrent4j-android-x86-b2
           path: |
+            swig/bin/release/android/libtorrent4j-android-x86-2.1.0-38-dddplayer.jar
             swig/bin/release/android/x86/libtorrent4j.so
             swig/bin/release/android/x86/libtorrent4j.so.debug
           retention-days: 5
@@ -224,6 +250,8 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: recursive
+      - name: patch libtorrent
+        run: git -C swig/deps/libtorrent apply --verbose "${GITHUB_WORKSPACE}/patches/libtorrent-seek.patch"
       - name: setup boost
         run: |
           wget -nv -O boost.tar.gz https://archives.boost.io/release/${BOOST_DOT_VERSION}/source/boost_${BOOST_VERSION}.tar.gz
@@ -278,10 +306,16 @@ jobs:
         run: |
           export ANDROID_TOOLCHAIN="${PWD}/android-ndk/toolchains/llvm/prebuilt/linux-x86_64"
           ${ANDROID_TOOLCHAIN}/bin/llvm-readelf -d swig/bin/release/android/x86_64/libtorrent4j.so
+      - name: jar
+        run: |
+          mkdir -p jar/lib/x86_64
+          cp swig/bin/release/android/x86_64/libtorrent4j.so jar/lib/x86_64/
+          (cd jar && zip -qr ../swig/bin/release/android/libtorrent4j-android-x86_64-2.1.0-38-dddplayer.jar lib)
       - uses: actions/upload-artifact@v4
         with:
           name: libtorrent4j-android-x86_64-b2
           path: |
+            swig/bin/release/android/libtorrent4j-android-x86_64-2.1.0-38-dddplayer.jar
             swig/bin/release/android/x86_64/libtorrent4j.so
             swig/bin/release/android/x86_64/libtorrent4j.so.debug
           retention-days: 5

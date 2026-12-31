@@ -1,0 +1,81 @@
+diff --git a/try_signal.cpp b/try_signal.cpp
+index be5cd8d..7db5014 100644
+--- a/try_signal.cpp
++++ b/try_signal.cpp
+@@ -50,6 +50,11 @@ thread_local sigjmp_buf* jmpbuf = nullptr;
+ 
+ std::atomic_flag once = ATOMIC_FLAG_INIT;
+ 
++// the handlers of the process from before setup_handler(), e.g. those of a
++// Java VM, which lives by these signals
++struct sigaction old_segv;
++struct sigaction old_bus;
++
+ scoped_jmpbuf::scoped_jmpbuf(sigjmp_buf* ptr)
+ {
+ 	_previous_ptr = jmpbuf;
+@@ -59,25 +64,42 @@ scoped_jmpbuf::scoped_jmpbuf(sigjmp_buf* ptr)
+ 
+ scoped_jmpbuf::~scoped_jmpbuf() { jmpbuf = _previous_ptr; }
+ 
+-void handler(int const signo, siginfo_t*, void*)
++void handler(int const signo, siginfo_t* si, void* ctx)
+ {
+ 	std::atomic_signal_fence(std::memory_order_acquire);
+ 	if (jmpbuf)
+ 		siglongjmp(*jmpbuf, signo);
+ 
+ 	// this signal was not caused within the scope of a try_signal object,
+-	// invoke the default handler
++	// invoke the handler that was there before, or the default one
++	struct sigaction const& old = signo == SIGSEGV ? old_segv : old_bus;
++	if (old.sa_flags & SA_SIGINFO)
++	{
++		old.sa_sigaction(signo, si, ctx);
++		return;
++	}
++	if (old.sa_handler != SIG_DFL && old.sa_handler != SIG_IGN)
++	{
++		old.sa_handler(signo);
++		return;
++	}
+ 	signal(signo, SIG_DFL);
+ 	raise(signo);
+ }
+ 
+ void setup_handler()
+ {
++	// read first: a signal may come as soon as the new handler is installed
++	sigaction(SIGSEGV, nullptr, &old_segv);
++	sigaction(SIGBUS, nullptr, &old_bus);
++
+ 	struct sigaction sa;
+ 	sa.sa_sigaction = &sig::detail::handler;
+-	sigemptyset(&sa.sa_mask);
+-	sa.sa_flags = SA_SIGINFO;
++	sa.sa_mask = old_segv.sa_mask;
++	sa.sa_flags = SA_SIGINFO | (old_segv.sa_flags & (SA_ONSTACK | SA_RESTART));
+ 	sigaction(SIGSEGV, &sa, nullptr);
++	sa.sa_mask = old_bus.sa_mask;
++	sa.sa_flags = SA_SIGINFO | (old_bus.sa_flags & (SA_ONSTACK | SA_RESTART));
+ 	sigaction(SIGBUS, &sa, nullptr);
+ }
+ 
+diff --git a/try_signal_posix.hpp b/try_signal_posix.hpp
+index 2c4615d..2bb4f56 100644
+--- a/try_signal_posix.hpp
++++ b/try_signal_posix.hpp
+@@ -66,10 +66,11 @@ void try_signal(Fun&& f)
+ 	}
+ 
+ 	sigjmp_buf buf;
+-	int const sig = sigsetjmp(buf, 1);
+ 	// set the thread local jmpbuf pointer, and make sure it's cleared when we
+-	// leave the scope
++	// leave the scope. Before sigsetjmp(), or a fault would come back to here
++	// and save our own buffer as the previous one
+ 	sig::detail::scoped_jmpbuf scope(&buf);
++	int const sig = sigsetjmp(buf, 1);
+ 	if (sig != 0)
+ 		throw std::system_error(static_cast<sig::errors::error_code_enum>(sig));
+ 

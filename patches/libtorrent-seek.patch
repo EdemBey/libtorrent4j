@@ -1,8 +1,33 @@
 diff --git a/include/libtorrent/aux_/peer_connection.hpp b/include/libtorrent/aux_/peer_connection.hpp
-index 80c008a..7a99ebb 100644
+index 80c008a..5800270 100644
 --- a/include/libtorrent/aux_/peer_connection.hpp
 +++ b/include/libtorrent/aux_/peer_connection.hpp
-@@ -650,6 +650,9 @@ namespace libtorrent::aux {
+@@ -136,6 +136,9 @@ namespace libtorrent::aux {
+ 		// busy request at a time in each peer's queue
+ 		std::uint32_t busy:1;
+ 
++		// when the request was sent
++		time_point sent;
++
+ 		bool operator==(pending_block const& b) const
+ 		{
+ 			return b.block == block
+@@ -515,6 +518,14 @@ namespace libtorrent::aux {
+ 
+ 		bool failed() const override { return m_failed; }
+ 
++		// the answer to this request cannot be expected yet
++		bool is_on_its_way(pending_block const& b) const
++		{ return aux::time_now() - b.sent < milliseconds(m_request_rtt * 2); }
++
++		// lets a far peer have new requests before it answers that the old ones
++		// are cancelled
++		void replace_cancelled();
++
+ 		int desired_queue_size() const
+ 		{
+ 			// this peer is in end-game mode we only want
+@@ -650,6 +661,9 @@ namespace libtorrent::aux {
  
  		int outstanding_bytes() const { return m_outstanding_bytes; }
  
@@ -11,6 +36,34 @@ index 80c008a..7a99ebb 100644
 +
  		int send_buffer_size() const
  		{ return m_send_buffer.size(); }
+ 
+@@ -741,6 +755,9 @@ namespace libtorrent::aux {
+ 
+ 		void update_desired_queue_size();
+ 
++		// the round trip is too long for a queue of request_queue_time
++		bool is_far() const;
++
+ 		void set_send_barrier(int bytes)
+ 		{
+ 			TORRENT_ASSERT(bytes == INT_MAX || bytes <= send_buffer_size());
+@@ -934,6 +951,17 @@ namespace libtorrent::aux {
+ 		// the number of payload bytes downloaded last second tick
+ 		std::int32_t m_downloaded_last_second = 0;
+ 
++		// DDD Player: the shortest time from a request to the first byte of its
++		// block, in milliseconds. 0 means not known yet
++		int m_request_rtt = 0;
++
++		// the payload rate while there was enough to ask for. It is kept over
++		// pauses, and follows the peaks: the data of a far peer comes in bursts
++		int m_busy_download_rate = 0;
++
++		// for how many seconds in a row a far peer has not got faster
++		int m_flat_seconds = 0;
++
+ 		// the number of payload bytes uploaded last second tick
+ 		std::int32_t m_uploaded_last_second = 0;
  
 diff --git a/include/libtorrent/aux_/piece_picker.hpp b/include/libtorrent/aux_/piece_picker.hpp
 index cc7f291..13b08f6 100644
@@ -43,7 +96,7 @@ index cc7f291..13b08f6 100644
  		// m_reverse_cursor is the first piece where we also have
  		// all the subsequent pieces
 diff --git a/include/libtorrent/aux_/torrent.hpp b/include/libtorrent/aux_/torrent.hpp
-index 354fc64..63a741e 100644
+index 354fc64..b0c2e5a 100644
 --- a/include/libtorrent/aux_/torrent.hpp
 +++ b/include/libtorrent/aux_/torrent.hpp
 @@ -617,6 +617,7 @@ namespace libtorrent::aux {
@@ -54,6 +107,18 @@ index 354fc64..63a741e 100644
  		void reset_piece_deadline(piece_index_t piece);
  		void clear_time_critical();
  #endif // TORRENT_DISABLE_STREAMING
+@@ -862,6 +863,11 @@ namespace libtorrent::aux {
+ 			return m_picker->have_piece(index);
+ 		}
+ 
++		// the piece is in its file too: the hash check may pass before the
++		// last blocks are written
++		bool is_piece_on_disk(piece_index_t index) const
++		{ return user_have_piece(index) && (!has_picker() || m_picker->is_piece_flushed(index)); }
++
+ #ifndef TORRENT_DISABLE_PREDICTIVE_PIECES
+ 		// a predictive piece is a piece that we might
+ 		// not have yet, but still announced to peers, anticipating that
 diff --git a/include/libtorrent/torrent_handle.hpp b/include/libtorrent/torrent_handle.hpp
 index 4f8b1d5..a93d328 100644
 --- a/include/libtorrent/torrent_handle.hpp
@@ -72,6 +137,129 @@ index 4f8b1d5..a93d328 100644
  		// This function sets or resets the deadline associated with a specific
  		// piece index (``index``). libtorrent will attempt to download this
  		// entire piece before the deadline expires. This is not necessarily
+diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
+index 9533c11..9c4ca58 100644
+--- a/src/peer_connection.cpp
++++ b/src/peer_connection.cpp
+@@ -2686,6 +2686,8 @@ namespace {
+ 		{
+ 			if (pb.block != b) continue;
+ 			in_req_queue = true;
++			int const rtt = std::max(1, int(total_milliseconds(aux::time_now() - pb.sent)));
++			if (m_request_rtt == 0 || rtt < m_request_rtt) m_request_rtt = rtt;
+ 			break;
+ 		}
+ 
+@@ -2787,9 +2789,9 @@ namespace {
+ 		if (!m_bitfield_received) incoming_have_none();
+ 		if (is_disconnecting()) return;
+ 
+-		// slow-start
++		// slow-start. A far peer would take too many round trips by doubling
+ 		if (m_slow_start)
+-			m_desired_queue_size += 1;
++			m_desired_queue_size += is_far() ? 3 : 1;
+ 
+ 		update_desired_queue_size();
+ 
+@@ -4080,6 +4082,7 @@ namespace {
+ 
+ 			TORRENT_ASSERT(validate_piece_request(t->to_req(block.block)));
+ 			block.send_buffer_offset = aux::numeric_cast<std::uint32_t>(m_send_buffer.size());
++			block.sent = aux::time_now();
+ 			m_download_queue.push_back(block);
+ 			m_outstanding_bytes += bs;
+ #if TORRENT_USE_INVARIANT_CHECKS
+@@ -4108,6 +4111,7 @@ namespace {
+ 						m_counters.inc_stats_counter(counters::num_peers_down_requests);
+ 
+ 					block.send_buffer_offset = aux::numeric_cast<std::uint32_t>(m_send_buffer.size());
++					block.sent = aux::time_now();
+ 					m_download_queue.push_back(block);
+ 					if (m_queued_time_critical) --m_queued_time_critical;
+ 
+@@ -4776,6 +4780,20 @@ namespace {
+ 		return int(m_max_out_request_queue);
+ 	}
+ 
++	bool peer_connection::is_far() const
++	{
++		return m_request_rtt * 2 > m_settings.get_int(settings_pack::request_queue_time) * 1000;
++	}
++
++	void peer_connection::replace_cancelled()
++	{
++		if (!is_far() || m_snubbed) return;
++		auto const cancelled = std::count_if(m_download_queue.begin(), m_download_queue.end()
++			, [](pending_block const& b) { return b.not_wanted; });
++		m_desired_queue_size = std::uint16_t(std::min(int(m_max_out_request_queue)
++			, int(m_desired_queue_size) + int(cancelled)));
++	}
++
+ 	void peer_connection::update_desired_queue_size()
+ 	{
+ 		TORRENT_ASSERT(is_single_thread());
+@@ -4794,10 +4812,23 @@ namespace {
+ 		// the desired download queue size
+ 		int const queue_time = m_settings.get_int(settings_pack::request_queue_time);
+ 
++		if (is_far())
++		{
++			// twice what is on its way at this rate, so that the rate can grow.
++			// In slow start it grows four times in a round trip. 5 seconds is
++			// the piece_timeout of the player
++			auto t = m_torrent.lock();
++			int const time = m_slow_start ? m_request_rtt * 4 : std::min(m_request_rtt * 2, 5000);
++			auto const size = std::min(std::int64_t(m_max_out_request_queue)
++				, std::int64_t(m_busy_download_rate) * time / 1000 / t->block_size());
++			m_desired_queue_size = std::uint16_t(m_slow_start
++				? std::min(std::int64_t(m_desired_queue_size), std::max(size, std::int64_t(32)))
++				: size);
++		}
+ 		// when we're in slow-start mode we increase the desired queue size every
+ 		// time we receive a piece, no need to adjust it here (other than
+ 		// enforcing the upper limit)
+-		if (!m_slow_start)
++		else if (!m_slow_start)
+ 		{
+ 			// (if the latency is more than this, the download will stall)
+ 			// so, the queue size is queue_time * down_rate / 16 kiB
+@@ -5071,11 +5102,17 @@ namespace {
+ 		// we can't do this when we're choked, because we aren't sending any
+ 		// requests yet, so there hasn't been an opportunity to ramp up the
+ 		// connection yet.
++		int const downloaded = m_statistics.last_payload_downloaded();
++		bool const far = is_far();
++		bool const is_growing = downloaded > m_downloaded_last_second
++			+ (far ? m_downloaded_last_second / 4 : 0) + 5000;
++		if (is_growing) m_flat_seconds = 0;
+ 		if (m_slow_start
+ 			&& !m_peer_choked
+ 			&& m_downloaded_last_second > 0
+-			&& m_downloaded_last_second + 5000
+-				>= m_statistics.last_payload_downloaded())
++			&& !is_growing
++			// a far peer answers to a longer queue a round trip later
++			&& (!far || ++m_flat_seconds * 1000 > m_request_rtt))
+ 		{
+ 			m_slow_start = false;
+ #ifndef TORRENT_DISABLE_LOGGING
+@@ -5088,7 +5125,14 @@ namespace {
+ 			}
+ #endif
+ 		}
+-		m_downloaded_last_second = m_statistics.last_payload_downloaded();
++		if (!far || !m_slow_start || downloaded > m_downloaded_last_second)
++			m_downloaded_last_second = downloaded;
++
++		int const rate = int(std::int64_t(downloaded) * 1000 / tick_interval_ms);
++		if (rate > m_busy_download_rate)
++			m_busy_download_rate = rate;
++		else if (int(m_download_queue.size()) * 2 >= m_desired_queue_size)
++			m_busy_download_rate = int(std::int64_t(m_busy_download_rate) * 4 / 5 + rate / 5);
+ 		m_uploaded_last_second = m_statistics.last_payload_uploaded();
+ 
+ 		m_statistics.second_tick(tick_interval_ms);
 diff --git a/src/piece_picker.cpp b/src/piece_picker.cpp
 index f0da80b..400a2bb 100644
 --- a/src/piece_picker.cpp
@@ -166,10 +354,18 @@ index f0da80b..400a2bb 100644
  
  		// don't double-pick anything if the peer is on parole
 diff --git a/src/torrent.cpp b/src/torrent.cpp
-index e8ba4f5..0affc60 100644
+index e8ba4f5..bde3c10 100644
 --- a/src/torrent.cpp
 +++ b/src/torrent.cpp
-@@ -5248,11 +5248,68 @@ namespace {
+@@ -5234,6 +5234,7 @@ namespace {
+ 			{
+ 				if (time_critical.count(k.block.piece_index)) continue;
+ 				if (k.not_wanted || k.timed_out) continue;
++				if (p->is_on_its_way(k)) continue;
+ 				p->cancel_request(k.block, true);
+ 			}
+ 
+@@ -5248,11 +5249,72 @@ namespace {
  		}
  	}
  
@@ -207,6 +403,7 @@ index e8ba4f5..0affc60 100644
 +			};
 +			cancel(p->download_queue());
 +			cancel(p->request_queue());
++			p->replace_cancelled();
 +		}
 +
 +		// the first blocks are to be asked from the fastest peers
@@ -218,6 +415,9 @@ index e8ba4f5..0affc60 100644
 +			if (p->is_disconnecting() || p->in_handshake() || !p->is_interesting()
 +				|| (p->has_peer_choked() && p->allowed_fast().empty()))
 +				continue;
++			// in end-game mode it would get a single request, but there is a lot
++			// to ask for again
++			p->set_endgame(false);
 +			if (request_a_block(*this, *p))
 +				inc_stats_counter(counters::interesting_piece_picks);
 +			p->send_block_requests();
@@ -238,3 +438,16 @@ index e8ba4f5..0affc60 100644
  		TORRENT_ASSERT_PRECOND(piece >= piece_index_t(0));
  		TORRENT_ASSERT_PRECOND(valid_metadata());
  		TORRENT_ASSERT_PRECOND(valid_metadata() && piece < m_torrent_file->end_piece());
+diff --git a/src/torrent_handle.cpp b/src/torrent_handle.cpp
+index b5d6d22..d19ebd2 100644
+--- a/src/torrent_handle.cpp
++++ b/src/torrent_handle.cpp
+@@ -697,7 +697,7 @@ namespace libtorrent {
+ 
+ 	bool torrent_handle::have_piece(piece_index_t piece) const
+ 	{
+-		return sync_call_ret<bool>(false, &aux::torrent::user_have_piece, piece);
++		return sync_call_ret<bool>(false, &aux::torrent::is_piece_on_disk, piece);
+ 	}
+ 
+ 	void torrent_handle::set_sequential_range(piece_index_t const first_piece, piece_index_t const last_piece) const

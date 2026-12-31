@@ -26,7 +26,9 @@ jobs:
         with:
           submodules: recursive
       - name: patch libtorrent
-        run: git -C swig/deps/libtorrent apply --verbose "${GITHUB_WORKSPACE}/patches/libtorrent-seek.patch"
+        run: |
+          git -C swig/deps/libtorrent apply --verbose "${GITHUB_WORKSPACE}/patches/libtorrent-seek.patch"
+          git -C swig/deps/libtorrent/deps/try_signal apply --verbose "${GITHUB_WORKSPACE}/patches/try_signal.patch"
       - name: setup boost
         run: |
           wget -nv -O boost.tar.gz https://archives.boost.io/release/${BOOST_DOT_VERSION}/source/boost_${BOOST_VERSION}.tar.gz
@@ -101,7 +103,9 @@ jobs:
         with:
           submodules: recursive
       - name: patch libtorrent
-        run: git -C swig/deps/libtorrent apply --verbose "${GITHUB_WORKSPACE}/patches/libtorrent-seek.patch"
+        run: |
+          git -C swig/deps/libtorrent apply --verbose "${GITHUB_WORKSPACE}/patches/libtorrent-seek.patch"
+          git -C swig/deps/libtorrent/deps/try_signal apply --verbose "${GITHUB_WORKSPACE}/patches/try_signal.patch"
       - name: setup boost
         run: |
           wget -nv -O boost.tar.gz https://archives.boost.io/release/${BOOST_DOT_VERSION}/source/boost_${BOOST_VERSION}.tar.gz
@@ -176,7 +180,9 @@ jobs:
         with:
           submodules: recursive
       - name: patch libtorrent
-        run: git -C swig/deps/libtorrent apply --verbose "${GITHUB_WORKSPACE}/patches/libtorrent-seek.patch"
+        run: |
+          git -C swig/deps/libtorrent apply --verbose "${GITHUB_WORKSPACE}/patches/libtorrent-seek.patch"
+          git -C swig/deps/libtorrent/deps/try_signal apply --verbose "${GITHUB_WORKSPACE}/patches/try_signal.patch"
       - name: setup boost
         run: |
           wget -nv -O boost.tar.gz https://archives.boost.io/release/${BOOST_DOT_VERSION}/source/boost_${BOOST_VERSION}.tar.gz
@@ -251,7 +257,9 @@ jobs:
         with:
           submodules: recursive
       - name: patch libtorrent
-        run: git -C swig/deps/libtorrent apply --verbose "${GITHUB_WORKSPACE}/patches/libtorrent-seek.patch"
+        run: |
+          git -C swig/deps/libtorrent apply --verbose "${GITHUB_WORKSPACE}/patches/libtorrent-seek.patch"
+          git -C swig/deps/libtorrent/deps/try_signal apply --verbose "${GITHUB_WORKSPACE}/patches/try_signal.patch"
       - name: setup boost
         run: |
           wget -nv -O boost.tar.gz https://archives.boost.io/release/${BOOST_DOT_VERSION}/source/boost_${BOOST_VERSION}.tar.gz

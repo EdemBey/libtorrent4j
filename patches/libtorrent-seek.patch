@@ -1,18 +1,3 @@
-diff --git a/include/libtorrent/aux_/peer_connection.hpp b/include/libtorrent/aux_/peer_connection.hpp
-index 80c008a..2339be3 100644
---- a/include/libtorrent/aux_/peer_connection.hpp
-+++ b/include/libtorrent/aux_/peer_connection.hpp
-@@ -409,6 +409,10 @@ namespace libtorrent::aux {
- 		bool has_piece(piece_index_t i) const;
- 
- 		std::vector<pending_block> const& download_queue() const;
-+
-+		// the blocks requested from the peer, without those we have cancelled:
-+		// they stay in the queue until the peer confirms it
-+		int num_expected_blocks() const;
- 		std::vector<pending_block> const& request_queue() const;
- 		std::vector<peer_request> const& upload_queue() const;
- 
 diff --git a/include/libtorrent/aux_/piece_picker.hpp b/include/libtorrent/aux_/piece_picker.hpp
 index cc7f291..13b08f6 100644
 --- a/include/libtorrent/aux_/piece_picker.hpp
@@ -73,40 +58,6 @@ index 4f8b1d5..a93d328 100644
  		// This function sets or resets the deadline associated with a specific
  		// piece index (``index``). libtorrent will attempt to download this
  		// entire piece before the deadline expires. This is not necessarily
-diff --git a/src/peer_connection.cpp b/src/peer_connection.cpp
-index 9533c11..6fc1187 100644
---- a/src/peer_connection.cpp
-+++ b/src/peer_connection.cpp
-@@ -3998,6 +3998,12 @@ namespace {
- 		write_suggest(piece);
- 	}
- 
-+	int peer_connection::num_expected_blocks() const
-+	{
-+		return int(std::count_if(m_download_queue.begin(), m_download_queue.end()
-+			, [](pending_block const& b) { return !b.not_wanted; }));
-+	}
-+
- 	void peer_connection::send_block_requests()
- 	{
- 		if (m_deferred_send_block_requests) return;
-@@ -4037,13 +4043,14 @@ namespace {
- 			|| t->state() == torrent_status::downloading_metadata)
- 			return;
- 
--		if (int(m_download_queue.size()) >= m_desired_queue_size
-+		int const cancelled = int(m_download_queue.size()) - num_expected_blocks();
-+		if (int(m_download_queue.size()) - cancelled >= m_desired_queue_size
- 			|| t->upload_mode()) return;
- 
- 		bool const empty_download_queue = m_download_queue.empty();
- 
- 		while (!m_request_queue.empty()
--			&& (int(m_download_queue.size()) < m_desired_queue_size
-+			&& (int(m_download_queue.size()) - cancelled < m_desired_queue_size
- 				|| m_queued_time_critical > 0))
- 		{
- 			pending_block block = m_request_queue.front();
 diff --git a/src/piece_picker.cpp b/src/piece_picker.cpp
 index f0da80b..d17f3a1 100644
 --- a/src/piece_picker.cpp
@@ -197,19 +148,6 @@ index f0da80b..d17f3a1 100644
  		// ===== THIS IS FOR END-GAME MODE =====
  
  		// don't double-pick anything if the peer is on parole
-diff --git a/src/request_blocks.cpp b/src/request_blocks.cpp
-index 4a4e2c3..5702b9a 100644
---- a/src/request_blocks.cpp
-+++ b/src/request_blocks.cpp
-@@ -66,7 +66,7 @@ namespace libtorrent::aux {
- 		int const desired_queue_size = c.desired_queue_size();
- 
- 		int num_requests = desired_queue_size
--			- int(c.download_queue().size())
-+			- c.num_expected_blocks()
- 			- int(c.request_queue().size());
- 
- #ifndef TORRENT_DISABLE_LOGGING
 diff --git a/src/torrent.cpp b/src/torrent.cpp
 index e8ba4f5..4959121 100644
 --- a/src/torrent.cpp
